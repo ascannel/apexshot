@@ -458,3 +458,76 @@ jobs:
           fi
           git commit -m "Update to ${GITHUB_REF_NAME#v}"
           git push
+
+  fedora:
+    name: Build Fedora RPM package
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    if: startsWith(github.ref, 'refs/tags/')
+    container:
+      # Pinned to the verified target; bump as new Fedora releases land.
+      image: fedora:44
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          dnf -y install \
+            rpm-build rpmdevtools \
+            rust cargo \
+            gcc gcc-c++ make cmake \
+            clang clang-devel \
+            pkgconf-pkg-config \
+            gtk4-devel libadwaita-devel gtk4-layer-shell-devel \
+            gstreamer1-devel gstreamer1-plugins-base-devel gstreamer1-plugins-bad-free-devel \
+            pipewire-devel \
+            tesseract-devel leptonica-devel \
+            libxkbcommon-devel libX11-devel libXtst-devel wayland-devel dbus-devel \
+            qt5-qtbase-devel qt5-qtx11extras-devel \
+            git
+
+      - name: Add swap space to prevent OOM during build
+        run: |
+          if swapon --show | grep -q '/swapfile'; then
+            echo "Swap already configured, skipping"
+          else
+            fallocate -l 4G /swapfile || dd if=/dev/zero of=/swapfile bs=1M count=4096
+            chmod 600 /swapfile
+            mkswap /swapfile
+            swapon /swapfile
+          fi
+          free -h
+
+      - name: Get version from tag
+        id: get_version
+        run: echo "VERSION=${GITHUB_REF#refs/tags/}" >> $GITHUB_OUTPUT
+
+      - name: Build RPM with rpmbuild
+        run: |
+          set -euo pipefail
+          PKGVER="${{ steps.get_version.outputs.VERSION }}"
+          PKGVER="${PKGVER#v}"
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          rpmdev-setuptree
+          # Keep the spec version in lockstep with the release tag.
+          sed -i "s/^Version:.*/Version:        ${PKGVER}/" packaging/rpm/apexshot.spec
+          git archive --prefix="apexshot-${PKGVER}/" \
+            -o ~/rpmbuild/SOURCES/apexshot-${PKGVER}.tar.gz HEAD
+          cp packaging/rpm/apexshot.spec ~/rpmbuild/SPECS/
+          # Compiles the Rust binary + the bundled C++/Qt5 capture overlay,
+          # then packages. RPM auto-generates the shared-library Requires.
+          rpmbuild -bb ~/rpmbuild/SPECS/apexshot.spec
+          mkdir -p dist
+          find ~/rpmbuild/RPMS -name '*.rpm' -exec cp -v {} dist/ \;
+          ls -l dist/
+
+      - name: Upload Fedora package to release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: ApexShot ${{ steps.get_version.outputs.VERSION }}
+          files: |
+            dist/*.rpm
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

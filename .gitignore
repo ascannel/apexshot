@@ -5,6 +5,8 @@ Cargo.lock
 
 # Build artifacts
 *.deb
+*.rpm
+/dist/
 /build/
 /capture-overlay/build/
 /capture-overlay/dist/
